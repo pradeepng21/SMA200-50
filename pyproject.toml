@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "trendpipe"
+version = "0.1.0"
+description = "NIFTY 50 trend/momentum strategy: ingestion, engine, streaming and serving pipeline"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "psycopg[binary]>=3.2",
+    "pydantic>=2.6",
+    "pydantic-settings>=2.2",
+    "pyyaml>=6",
+    "numpy>=1.26",
+    "pandas>=2.2",
+    "yfinance>=1.0",
+    "pandas_market_calendars>=5.0",
+    "confluent-kafka>=2.4",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "psycopg-pool>=3.2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[project.scripts]
+trendpipe = "trendpipe.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+trendpipe = ["migrations/*.sql"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "db: needs a reachable PostgreSQL (set TEST_DATABASE_URL; REQUIRE_DB=1 turns skips into failures)",
+    "kafka: needs a reachable Kafka/Redpanda (KAFKA_BOOTSTRAP_SERVERS; REQUIRE_KAFKA=1 turns skips into failures)",
+]

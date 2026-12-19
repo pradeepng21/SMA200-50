@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.env
+# Assignment brief from the hiring team; kept out of the public repository.
+Finquant_Quant_Developer_Assignment.pdf

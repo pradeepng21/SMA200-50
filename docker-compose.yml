@@ -1,0 +1,120 @@
+# `docker compose up` starts PostgreSQL (TimescaleDB) and Redpanda (Kafka API), runs
+# `trendpipe init` (schema, universe, calendar; idempotent), then starts the strategy
+# consumer, which waits for bars on the topic, and the API on http://localhost:8000.
+# Data, backtests and replays are commands:
+#     docker compose run --rm cli ingest
+#     docker compose run --rm cli backtest
+#     docker compose run --rm cli replay --from 2026-12-01 --to 2026-12-14 --chaos
+name: trendpipe
+
+x-app: &app
+  build:
+    context: .
+    args:
+      CODE_VERSION: ${CODE_VERSION:-dev}
+  image: trendpipe:latest
+  environment:
+    DATABASE_URL: postgresql://${POSTGRES_USER:-trendpipe}:${POSTGRES_PASSWORD:-trendpipe-dev}@db:5432/${POSTGRES_DB:-trendpipe}
+    KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+    TRENDPIPE_CONFIG: config/strategy.yaml
+    LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  db:
+    image: timescale/timescaledb:2.32.3-pg16
+    # Like the consumer and api that depend on it: back up after a Docker or host restart.
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-trendpipe}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-trendpipe-dev}   # development default; set it in .env
+      POSTGRES_DB: ${POSTGRES_DB:-trendpipe}
+      TIMESCALEDB_TELEMETRY: "off"
+    ports:
+      - "${PG_HOST_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # Probe over TCP. The image's first-boot init server listens only on a unix
+      # socket, so a socket probe would report "ready" before the real server starts.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redpanda:
+    image: redpandadata/redpanda:v26.3.2
+    restart: unless-stopped
+    command:
+      - redpanda
+      - start
+      - --mode=dev-container
+      - --smp=1
+      - --memory=512M
+      # Containers reach the broker as redpanda:9092; the host as localhost:19092.
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:${KAFKA_HOST_PORT:-19092}
+    ports:
+      - "${KAFKA_HOST_PORT:-19092}:19092"
+    volumes:
+      - redpanda:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  init:
+    <<: *app
+    command: ["init"]
+    restart: "no"
+
+  # The strategy consumer. Kill it at any time (docker compose kill consumer); started
+  # again, it resumes from the offsets stored with its last applied session.
+  consumer:
+    <<: *app
+    command: ["consume"]
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+      init:
+        condition: service_completed_successfully
+
+  # Read-only HTTP API. /docs has the OpenAPI page.
+  api:
+    <<: *app
+    command: ["serve", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "${API_HOST_PORT:-8000}:8000"
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      init:
+        condition: service_completed_successfully
+    healthcheck:
+      # /health answers 200 when ok or degraded, and 503 when the database is down.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # One-off commands: docker compose run --rm cli <command>
+  cli:
+    <<: *app
+    profiles: ["tools"]
+    depends_on:
+      db:
+        condition: service_healthy
+      redpanda:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  redpanda:

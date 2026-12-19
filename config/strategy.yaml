@@ -1,0 +1,73 @@
+# Strategy and pipeline parameters. Infrastructure settings (database URL, log level)
+# come from environment variables instead; see .env.example.
+#
+# Only the `strategy` section feeds the config hash stored with every strategy run,
+# because only it changes the numbers the engine produces.
+
+strategy:
+  name: sma_50_200_invvol
+  sma_fast: 50           # days, simple moving average of adjusted close
+  sma_slow: 200
+  min_bars: 200          # valid bars needed before a stock may be long
+  vol_window: 20         # days of daily log returns for sigma
+  max_weight: 0.10       # per-name cap; the excess is held as cash, not redistributed
+  cost_bps: 10.0         # charged on traded notional (commission + slippage)
+
+universe:
+  index_code: NIFTY50
+  snapshot_file: data/universe/nifty50_2026-12-15.csv
+  expected_members: 50
+  # Benchmarks are stored as instruments but are never part of the tradable universe.
+  # NIFTYBEES is the buy-and-hold comparison: it is tradable, and Yahoo's ^NSEI has gaps.
+  benchmark: NIFTYBEES
+  benchmarks:
+    - symbol: "NIFTY 50"
+      name: "NIFTY 50 Index"
+      asset_class: index
+      yfinance: "^NSEI"
+    - symbol: NIFTYBEES
+      name: "Nippon India ETF Nifty 50 BeES"
+      asset_class: etf
+      yfinance: "NIFTYBEES.NS"
+
+data:
+  vendor: yfinance
+  start_date: 2015-01-01
+
+ingestion:
+  max_workers: 4               # concurrent vendor requests
+  requests_per_second: 2.0     # shared across workers
+  max_attempts: 5              # per symbol, including the first try
+  backoff_base_seconds: 1.0    # full-jitter exponential back-off: base * 2^(attempt-1), capped
+  backoff_cap_seconds: 30.0
+  timezone: Asia/Kolkata
+  # A day's bar is treated as final only after this local time. Before it, Yahoo serves
+  # a live, still-changing bar, which must never be stored as a closed session.
+  data_ready_time: "20:00"
+  special_sessions_file: data/calendar/nse_special_sessions.csv
+
+stream:
+  bars_topic: bars.daily
+  orders_topic: orders.intents
+  partitions: 3                # bars are keyed by symbol; session-end markers go to every partition
+  consumer_group: trendpipe-live
+  replay_speed: 2.0            # sessions per second; 0 = as fast as possible
+
+# Pre-trade checks on every order intent. A breach rejects the intent and is logged
+# with the limit and the value that broke it.
+risk:
+  per_name_cap: 0.10           # no position above this weight
+  gross_cap: 1.00              # total long exposure; above it, buys are rejected
+  max_bar_age_sessions: 0      # 0: the instrument must have a bar on the decision session
+
+api:
+  heartbeat_stale_seconds: 60  # /health reports "degraded" if the consumer has been silent longer
+  max_lag: 1000                # ... or has this many unconsumed messages
+  statement_timeout_ms: 5000   # no API query may run longer
+
+dq:
+  extreme_return: 0.20       # |daily log return| above this is reported (warn)
+  spike_return: 0.25           # a move this large that reverses within spike_max_bars is bad data (quarantined)
+  spike_max_bars: 3
+  stale_run: 5                 # this many identical closes in a row is reported (warn)
+  vendor_mismatch: 0.005       # |our adjusted return - vendor's adjusted return| above this is reported

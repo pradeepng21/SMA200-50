@@ -1,0 +1,5 @@
+cal_date,description
+2015-02-28,Union Budget special session; Saturday session missing from pandas_market_calendars
+2019-10-27,Muhurat trading (Diwali); Sunday session missing from pandas_market_calendars
+2020-11-14,Muhurat trading (Diwali); Saturday session missing from pandas_market_calendars
+2025-02-01,Union Budget special session; Saturday session missing from pandas_market_calendars

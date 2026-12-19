@@ -1,0 +1,59 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: timescale/timescaledb:2.32.3-pg16
+        env:
+          POSTGRES_USER: trendpipe
+          POSTGRES_PASSWORD: trendpipe-ci
+          POSTGRES_DB: trendpipe
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U trendpipe -d trendpipe"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgresql://trendpipe:trendpipe-ci@localhost:5432/trendpipe_test
+      KAFKA_BOOTSTRAP_SERVERS: localhost:19092
+      REQUIRE_DB: "1"      # a missing database fails the build instead of skipping tests
+      REQUIRE_KAFKA: "1"   # same for the broker
+    steps:
+      - uses: actions/checkout@v4
+      # Service containers cannot take a command, and Redpanda needs one.
+      - name: start Redpanda
+        run: |
+          docker run -d --name redpanda -p 19092:19092 redpandadata/redpanda:v26.3.2 \
+            redpanda start --mode=dev-container --smp=1 \
+            --kafka-addr=PLAINTEXT://0.0.0.0:19092 --advertise-kafka-addr=PLAINTEXT://localhost:19092
+          for i in $(seq 1 60); do docker exec redpanda rpk cluster health | grep -qE 'Healthy:.+true' && break; sleep 2; done
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -e ".[dev]"
+      - run: pytest
+
+  # The one-command setup, from a clean checkout, exactly as a reviewer would run it.
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d --build
+      - name: init must exit 0
+        run: |
+          docker compose wait init || true
+          code=$(docker inspect "$(docker compose ps -aq init)" --format '{{.State.ExitCode}}')
+          docker compose logs init
+          test "$code" = "0"
+      - run: docker compose run --rm cli db status
+      - name: API answers /health
+        run: |
+          for i in $(seq 1 30); do curl -fsS localhost:8000/health && exit 0; sleep 2; done
+          exit 1
+      - if: always()
+        run: docker compose logs

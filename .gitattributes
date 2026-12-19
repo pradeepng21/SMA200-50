@@ -1,0 +1,6 @@
+# Data snapshots are verified by sha256, so git must never rewrite their line endings.
+data/** -text
+# Shell and SQL files stay LF so they run unchanged inside Linux containers.
+*.sh text eol=lf
+*.sql text eol=lf
+Makefile text eol=lf
