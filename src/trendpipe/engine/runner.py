@@ -68,12 +68,22 @@ def backtest(conn: psycopg.Connection, config: AppConfig, *, until: date | None 
     timings["compute_s"] = time.perf_counter() - t1
 
     t2 = time.perf_counter()
-    run_id = store.create_run(conn, run_type=run_type, strategy=p.name, config=config.model_dump(mode="json"),
-                              config_hash=p.config_hash(), code_version=code_version(),
-                              universe_snapshot_id=uni.snapshot_id,
-                              consumer_group=live[0] if live else None, live_start=live[1] if live else None)
+
+    def create_run() -> UUID:
+        return store.create_run(conn, run_type=run_type, strategy=p.name, config=config.model_dump(mode="json"),
+                                config_hash=p.config_hash(), code_version=code_version(),
+                                universe_snapshot_id=uni.snapshot_id,
+                                consumer_group=live[0] if live else None, live_start=live[1] if live else None)
+
+    # A batch run is created first, so a failure is recorded against it. A live seed creates its
+    # run inside the transaction that fills it: the consumer, `live status` and the API never see
+    # a running live run without its history, and a consumer killed mid-seed leaves nothing
+    # behind, so on restart it simply seeds again.
+    run_id = None if live else create_run()
     try:
         with conn.transaction():
+            if run_id is None:
+                run_id = create_run()
             rows = store.write_outputs(conn, run_id, result, np.arange(len(panel.dates)), nav_gross, nav_net)
             timings["persist_s"] = time.perf_counter() - t2
             timings["total_s"] = time.perf_counter() - t0
@@ -87,7 +97,8 @@ def backtest(conn: psycopg.Connection, config: AppConfig, *, until: date | None 
                 store.finish_run(conn, run_id, status="succeeded", start=_d(panel.dates[0]),
                                  end=_d(panel.dates[-1]), watermark=watermark, metrics=metrics)
     except BaseException as exc:
-        store.finish_run(conn, run_id, status="failed", error=f"{type(exc).__name__}: {exc}")
+        if not live:
+            store.finish_run(conn, run_id, status="failed", error=f"{type(exc).__name__}: {exc}")
         raise
     log.info("backtest finished", extra={"run_id": str(run_id), "rows": rows,
                                          "timings": {k: round(v, 3) for k, v in timings.items()}})

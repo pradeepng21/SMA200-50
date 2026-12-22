@@ -14,6 +14,7 @@ import pytest
 from tests.fake_log import Crash, FakeConsumerLog, FakeSink, FakeTopicLog
 from tests.test_engine_db import SESS, SYMBOLS, make_vendor
 from trendpipe.config import load_config
+from trendpipe.engine import store
 from trendpipe.engine.runner import backtest
 from trendpipe.etl.pipeline import ingest
 from trendpipe.stream import live
@@ -174,6 +175,35 @@ def test_crash_between_commit_and_publish_republishes_on_restart(db):
     keys = [k for k, _ in second.sent[config.stream.orders_topic]]
     total = db.execute("SELECT count(*) FROM outbox WHERE run_id = %s", (run_id,)).fetchone()[0]
     assert len(keys) == len(set(keys)) == total                 # the leftover session's messages included
+
+
+def test_consumer_killed_while_seeding_leaves_no_run_and_seeds_again_on_restart(db, monkeypatch):
+    reference = with_stream(consumer_group="seedref")
+    topic = topic_with(db, reference, Chaos())
+    consume(db, reference, topic)
+    ref_run = run_of(db, reference)
+
+    config = with_stream(consumer_group="seedkill")
+    write_outputs = store.write_outputs
+
+    def killed(*args, **kwargs):
+        rows = write_outputs(*args, **kwargs)
+        raise Crash(f"killed mid-seed after writing {rows}")     # the seed's transaction never commits
+    with monkeypatch.context() as m:
+        m.setattr(store, "write_outputs", killed)
+        with pytest.raises(Crash):
+            consume(db, config, topic)
+    # Neither 'running' (which a restart would resume with no history) nor 'failed': absent.
+    assert db.execute("SELECT count(*) FROM strategy_run WHERE consumer_group = %s",
+                      (config.stream.consumer_group,)).fetchone()[0] == 0
+
+    consume(db, config, topic)                                  # restart
+    run_id = run_of(db, config)
+    for table in OUTPUTS:
+        a, b = stored(db, table, ref_run), stored(db, table, run_id)
+        if table == "outbox":
+            a, b = strip_run(a, ref_run), strip_run(b, run_id)
+        assert a == b, f"{table} differs after a crash while seeding"
 
 
 def test_restart_after_the_end_does_nothing(db):

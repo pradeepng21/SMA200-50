@@ -36,7 +36,7 @@ corporate action during the live period would rescale history.
 | Step | What happens |
 |---|---|
 | Start | Finds its live run by consumer group. Assigns partitions at the offsets **stored in PostgreSQL with that run**. Publishes any outbox rows left unpublished. |
-| First session | No run yet: the first session to close becomes `live_start`. History before it is **batch-seeded** by the Part B backtest, and the run stays `running`. |
+| First session | No run yet: the first session to close becomes `live_start`. History before it is **batch-seeded** by the Part B backtest, and the run stays `running`. The run row is created in the same transaction as the seeded history, so nothing sees a half-seeded run, and a consumer killed mid-seed leaves nothing behind and seeds again on restart. |
 | Each message | Validated (`messages.decode`), then classified by the assembler |
 | Session closes | Once every partition has passed its marker, the session is applied in **one transaction** (below). |
 | After commit | Publish the outbox, commit offsets to Kafka for monitoring only, write a heartbeat (lag, last session) |

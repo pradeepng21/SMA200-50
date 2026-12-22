@@ -247,7 +247,8 @@ def cmd_live_status(settings: Settings, config: AppConfig, _args: argparse.Names
             "WHERE r.run_type = 'live_sim' AND r.status = 'running' AND r.consumer_group = %s",
             (config.stream.consumer_group,)).fetchone()
         if run is None:
-            print(f"no running live run for consumer group {config.stream.consumer_group}")
+            print(f"no running live run for consumer group {config.stream.consumer_group} "
+                  "(the first replayed session creates one; seeding it takes about 20 s)")
             return EXIT_OK
         events = conn.execute("SELECT event_type, count(*) FROM stream_event WHERE run_id = %s GROUP BY 1 ORDER BY 1",
                               (run[0],)).fetchall()
